@@ -138,3 +138,19 @@ def _replay(session) -> StreamingResponse:
         yield emit("done", session.result)
 
     return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@router.post("/v1/sessions/{session_id}/next")
+async def next_question(session_id: str, request: Request) -> dict:
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.state != "awaiting_answer":
+        raise HTTPException(status_code=409, detail="next not available in current state")
+    index = request.app.state.index
+    card = index.pick_next_question(set(session.question_ids))
+    if card is None:
+        raise HTTPException(status_code=409, detail="no more questions")
+    await store.set(session_id, question_id=card.id, question_ids=session.question_ids + [card.id], state="awaiting_answer")
+    return {"question": public_question(card)}

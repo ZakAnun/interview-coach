@@ -54,6 +54,10 @@ class FakeIndex:
         return self.snapshot.active_knowledge_cards()[0] if fixed_id is None else \
             next((c for c in self.snapshot.active_knowledge_cards() if c.id == fixed_id), None)
 
+    def pick_next_question(self, exclude_ids=None):
+        excluded = exclude_ids or set()
+        return next((c for c in self.snapshot.active_knowledge_cards() if c.id not in excluded), None)
+
     def retrieve(self, question_id, query, top_k=8):
         card = next(c for c in self.snapshot.cards if c.id == question_id)
         return [
@@ -172,3 +176,21 @@ def test_hint_failure_returns_502_and_restores_state():
     r = TestClient(app).post(f"/v1/sessions/{session.id}/hint", json={}, headers=auth())
     assert r.status_code == 502
     assert asyncio.run(store.get(session.id)).state == "awaiting_answer"
+
+
+def test_next_returns_second_question_and_excludes_used():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(f"/v1/sessions/{session['session_id']}/next", json={}, headers=auth())
+    assert r.status_code == 200
+    assert set(r.json()["question"]) == {"id", "type", "title"}
+    assert r.json()["question"]["id"] == "K002"
+
+
+def test_next_when_no_more_questions():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    asyncio.run(store.set(session.id, question_ids=["K001", "K002"]))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/next", json={}, headers=auth())
+    assert r.status_code == 409
