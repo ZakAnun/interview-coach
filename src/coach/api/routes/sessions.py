@@ -70,7 +70,8 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
     if session.state == "evaluating":
         raise HTTPException(status_code=409, detail="answer is being evaluated")
 
-    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id, cancel_requested=False)
+    my_generation = session.generation + 1
+    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id, cancel_requested=False, generation=my_generation)
     index = request.app.state.index
     model = request.app.state.chat_model
     settings = request.app.state.settings
@@ -88,9 +89,11 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
             yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
             parts: list[str] = []
             async for delta in model.stream(build_feedback_messages(evidence, body.text), settings.chat_model):
-                if session.cancel_requested:
+                if session.cancel_requested and session.generation == my_generation:
                     yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": False, "saved_for_grading": False})
                     await store.set(session_id, state="cancelled")
+                    return
+                if session.generation != my_generation:
                     return
                 parts.append(delta)
                 yield emit("delta", {"text": delta})

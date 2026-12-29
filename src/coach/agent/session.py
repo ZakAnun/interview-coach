@@ -16,6 +16,7 @@ class Session:
     progress: list[dict] = field(default_factory=list)
     final_summary: str | None = None
     cancel_requested: bool = False
+    generation: int = 0
 
 
 class SessionStore:

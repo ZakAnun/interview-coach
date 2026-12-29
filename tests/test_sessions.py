@@ -251,3 +251,14 @@ def test_cancel_when_idle_does_not_poison_next_submit():
     assert r2.status_code == 200
     assert "event: done" in r2.text
 
+
+def test_submit_increments_generation():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    gen0 = session.generation
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/answers", json={"text": "我的回答", "client_answer_id": "p1"}, headers=auth())
+    assert r.status_code == 200
+    updated = asyncio.run(store.get(session.id))
+    assert updated.generation == gen0 + 1
+
