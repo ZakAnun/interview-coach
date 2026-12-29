@@ -54,3 +54,18 @@ def test_command_messages_include_os_and_utterance():
     msgs = command_messages("打开日历", "ios")
     assert len(msgs) == 1 and isinstance(msgs[0], Message)
     assert "iOS" in msgs[0].content and "打开日历" in msgs[0].content
+
+def test_parse_non_object_json_is_reply():
+    assert parse_command_response("3") == {"kind": "reply", "text": "3"}
+    assert parse_command_response("[1,2]") == {"kind": "reply", "text": "[1,2]"}
+
+
+def test_parse_unknown_command_is_reply():
+    assert parse_command_response('{"command": "rm_rf"}') == {"kind": "reply", "text": '{"command": "rm_rf"}'}
+
+
+def test_command_endpoint_returns_reply():
+    model = FakeModel("今天天气不错")
+    r = client(model).post("/v1/command", json={"utterance": "天气如何", "os": "android"}, headers=auth())
+    assert r.status_code == 200
+    assert r.json() == {"kind": "reply", "text": "今天天气不错"}

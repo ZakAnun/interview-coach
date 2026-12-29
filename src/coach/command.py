@@ -35,6 +35,8 @@ def parse_command_response(text: str) -> dict:
         obj = json.loads(text)
     except json.JSONDecodeError:
         return {"kind": "reply", "text": text}
+    if not isinstance(obj, dict):
+        return {"kind": "reply", "text": text}
     command = obj.get("command")
     if command in COMMAND_NAMES:
         return {"kind": "command", "command": command, "parameters": obj.get("parameters") or {}}
