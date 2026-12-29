@@ -37,7 +37,11 @@ async def hint(session_id: str, request: Request) -> dict:
         Message("user", f"题干：{card.title}\n提示要点：{card.summary}"),
     ]
     await store.set(session_id, state="hinting")
-    text = await request.app.state.chat_model.complete(messages, settings.chat_model)
+    try:
+        text = await request.app.state.chat_model.complete(messages, settings.chat_model)
+    except Exception as exc:  # noqa: BLE001
+        await store.set(session_id, state="awaiting_answer")
+        raise HTTPException(status_code=502, detail=f"hint generation failed: {exc}") from exc
     await store.set(session_id, state="awaiting_answer")
     return {"hint": text}
 

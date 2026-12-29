@@ -28,6 +28,24 @@ class FakeModel:
         return self.usage
 
 
+class PromptEchoModel:
+    async def complete(self, messages, model):
+        return "\n".join(m.content for m in messages)
+    async def stream(self, messages, model):
+        yield "\n".join(m.content for m in messages)
+    def last_usage(self):
+        return Usage(0, 0, 0, "echo")
+
+
+class RaisingModel:
+    async def complete(self, messages, model):
+        raise RuntimeError("boom")
+    async def stream(self, messages, model):
+        yield ""
+    def last_usage(self):
+        return None
+
+
 class FakeIndex:
     def __init__(self):
         self.snapshot = load_snapshot(FIXTURE)
@@ -128,12 +146,14 @@ def test_fixed_question_id_is_used():
 
 
 def test_hint_uses_summary_not_answer():
-    c = client()
+    app = create_app(Settings(coach_api_key="k", deepseek_api_key="ds"), chat_model=PromptEchoModel(), index=FakeIndex())
+    c = TestClient(app)
     session = c.post("/v1/sessions", json={}, headers=auth()).json()
     r = c.post(f"/v1/sessions/{session['session_id']}/hint", json={}, headers=auth())
     assert r.status_code == 200
     assert set(r.json()) == {"hint"}
-    assert "SECRET_ANSWER_K001" not in r.json()["hint"]
+    assert "哈希表结构" in r.json()["hint"]       # prompt 确实包含 summary
+    assert "SECRET_ANSWER_K001" not in r.json()["hint"]  # prompt 不含 answer
 
 
 def test_hint_requires_awaiting_answer():
@@ -143,3 +163,12 @@ def test_hint_requires_awaiting_answer():
     asyncio.run(store.set(session.id, state="evaluating"))
     r = TestClient(app).post(f"/v1/sessions/{session.id}/hint", json={}, headers=auth())
     assert r.status_code == 409
+
+
+def test_hint_failure_returns_502_and_restores_state():
+    app = create_app(Settings(coach_api_key="k", deepseek_api_key="ds"), chat_model=RaisingModel(), index=FakeIndex())
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/hint", json={}, headers=auth())
+    assert r.status_code == 502
+    assert asyncio.run(store.get(session.id)).state == "awaiting_answer"
