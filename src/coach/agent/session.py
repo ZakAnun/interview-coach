@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from uuid import uuid4
 
 
@@ -8,9 +8,10 @@ from uuid import uuid4
 class Session:
     id: str
     question_id: str
-    state: str = "created"
+    state: str = "awaiting_answer"
     last_answer_id: str | None = None
     result: dict | None = None
+    usage: dict | None = None
 
 
 class SessionStore:
