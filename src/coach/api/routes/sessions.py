@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from coach.agent.feedback import build_feedback_messages, chunk_to_citation, public_question
+from coach.api.auth import require_auth
+from coach.api.sse import sse_event
+
+router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+class CreateSessionRequest(BaseModel):
+    question_id: str | None = None
+
+
+class AnswerRequest(BaseModel):
+    text: str
+    client_answer_id: str
+
+
+@router.post("/v1/sessions", status_code=201)
+async def create_session(body: CreateSessionRequest, request: Request) -> dict:
+    index = request.app.state.index
+    if index is None:
+        raise HTTPException(status_code=503, detail="snapshot not loaded")
+    card = index.pick_question(body.question_id)
+    if card is None:
+        raise HTTPException(status_code=422, detail="question not available")
+    session = await request.app.state.sessions.create(card.id)
+    return {"session_id": session.id, "question": public_question(card)}
+
+
+@router.post("/v1/sessions/{session_id}/answers")
+async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.state == "done" and session.last_answer_id == body.client_answer_id and session.result:
+        return _replay(session.result)
+
+    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id)
+    index = request.app.state.index
+    model = request.app.state.chat_model
+    settings = request.app.state.settings
+
+    async def generate():
+        seq = 0
+        def emit(event: str, data: dict) -> str:
+            nonlocal seq
+            seq += 1
+            return sse_event(seq, event, data)
+
+        evidence = index.retrieve(session.question_id, body.text)
+        yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
+        parts: list[str] = []
+        async for delta in model.stream(build_feedback_messages(evidence, body.text), settings.chat_model):
+            parts.append(delta)
+            yield emit("delta", {"text": delta})
+        citations = [chunk_to_citation(c) for c in evidence]
+        for citation in citations:
+            yield emit("citation", citation)
+        usage = model.last_usage()
+        if usage:
+            yield emit("usage", {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens, "latency_ms": usage.latency_ms, "provider": usage.provider})
+        summary = "".join(parts)
+        result = {"summary": summary, "citations": citations}
+        await store.set(session_id, state="done", result=result)
+        yield emit("done", result)
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+def _replay(result: dict):
+    async def generate():
+        yield sse_event(1, "start", {"stream_id": "replay"})
+        yield sse_event(2, "done", result)
+    return StreamingResponse(generate(), media_type="text/event-stream")
