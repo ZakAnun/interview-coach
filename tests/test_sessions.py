@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from pathlib import Path
 
@@ -87,8 +88,13 @@ def test_answer_streams_sse_events():
     first_citation = body.index("event: citation")
     assert "SECRET_ANSWER_K001" not in body[:first_citation]
     assert "SECRET_ANSWER_K001" in body[first_citation:]
-    assert '"card_id": "K001"' in body[first_citation:]
-    assert '"field": "answer"' in body[first_citation:]
+    data_start = body.index("data: ", first_citation) + len("data: ")
+    data_end = body.index("\n\n", data_start)
+    citation = json.loads(body[data_start:data_end])
+    assert set(citation) == {"card_id", "field", "fragment", "content_sha256"}
+    assert citation["field"] in ("answer", "extras")
+    assert citation["card_id"] == "K001"
+    assert citation["content_sha256"] == "fake-k001"
 
 
 def test_idempotent_resubmit_replays():
