@@ -42,6 +42,11 @@ class SearchIndex:
             return next((c for c in cards if c.id == fixed_id), None)
         return cards[0] if cards else None
 
+    def pick_next_question(self, exclude_ids: set[str] | None = None) -> SnapshotCard | None:
+        cards = self.snapshot.active_knowledge_cards()
+        excluded = exclude_ids or set()
+        return next((c for c in cards if c.id not in excluded), None)
+
     def meta(self) -> dict:
         return {"source_version": self.snapshot.source_version, "cards_sha256": self.snapshot.cards_sha256}
 

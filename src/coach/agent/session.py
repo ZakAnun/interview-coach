@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 
@@ -9,9 +9,13 @@ class Session:
     id: str
     question_id: str
     state: str = "awaiting_answer"
+    question_ids: list[str] = field(default_factory=list)
     last_answer_id: str | None = None
     result: dict | None = None
     usage: dict | None = None
+    progress: list[dict] = field(default_factory=list)
+    final_summary: str | None = None
+    cancel_requested: bool = False
 
 
 class SessionStore:
@@ -19,7 +23,7 @@ class SessionStore:
         self._sessions: dict[str, Session] = {}
 
     async def create(self, question_id: str) -> Session:
-        session = Session(id=uuid4().hex[:12], question_id=question_id)
+        session = Session(id=uuid4().hex[:12], question_id=question_id, question_ids=[question_id])
         self._sessions[session.id] = session
         return session
 
