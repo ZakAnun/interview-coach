@@ -17,4 +17,7 @@ def create_app(
     app.state.chat_model = chat_model or create_chat_model(settings)
     app.state.index = index
     app.include_router(health.router)
+
+    from coach.api.routes import command
+    app.include_router(command.router)
     return app
