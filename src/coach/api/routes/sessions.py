@@ -70,7 +70,7 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
     if session.state == "evaluating":
         raise HTTPException(status_code=409, detail="answer is being evaluated")
 
-    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id)
+    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id, cancel_requested=False)
     index = request.app.state.index
     model = request.app.state.chat_model
     settings = request.app.state.settings
@@ -210,7 +210,6 @@ async def cancel(session_id: str, request: Request) -> dict:
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    await store.set(session_id, cancel_requested=True)
     if session.state in ("evaluating", "hinting", "summarizing"):
-        await store.set(session_id, state="cancelled")
+        await store.set(session_id, cancel_requested=True, state="cancelled")
     return {"status": "accepted"}

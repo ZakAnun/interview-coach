@@ -237,3 +237,17 @@ def test_cancel_sets_state_and_flag():
     updated = asyncio.run(store.get(session.id))
     assert updated.cancel_requested is True
     assert updated.state == "cancelled"
+
+
+def test_cancel_when_idle_does_not_poison_next_submit():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/cancel", json={}, headers=auth())
+    assert r.status_code == 202
+    updated = asyncio.run(store.get(session.id))
+    assert updated.cancel_requested is False
+    r2 = TestClient(app).post(f"/v1/sessions/{session.id}/answers", json={"text": "我的回答", "client_answer_id": "p1"}, headers=auth())
+    assert r2.status_code == 200
+    assert "event: done" in r2.text
+
