@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "source_version": "fake-sha-0001",
+  "cards_sha256": "fake-cards-sha",
+  "generated_at": "2026-12-29T00:00:00Z",
+  "cards": [
+    {"id": "K001", "type": "知识", "status": "active", "title": "什么是 HashMap？", "summary": "哈希表结构", "answer": "HashMap 基于哈希表，冲突用链表与红黑树解决。SECRET_ANSWER_K001", "extras": "", "content_sha256": "fake-k001"},
+    {"id": "K002", "type": "知识", "status": "active", "title": "什么是 SSE？", "summary": "Server-Sent Events", "answer": "SSE 是服务端到客户端的单向流式推送。", "extras": "常用于实时更新。", "content_sha256": "fake-k002"},
+    {"id": "A001", "type": "算法", "status": "active", "title": "两数之和", "summary": "哈希", "answer": "哈希", "extras": "", "leetcode_id": "1", "algorithm_statement": {"ready": true, "leetcode_id": "1", "path": "docs/problems/0001.json", "bytes": 100, "sha256": "fake-statement"}, "content_sha256": "fake-a001"}
+  ]
+}
