@@ -28,3 +28,15 @@ def test_require_auth_401_without_token():
     assert client.get("/secret").status_code == 401
     assert client.get("/secret", headers={"Authorization": "Bearer test-key"}).status_code == 200
     assert client.get("/secret", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_meta_requires_auth_and_returns_status():
+    app = create_app(make_settings())
+    client = TestClient(app)
+    assert client.get("/v1/meta").status_code == 401
+    r = client.get("/v1/meta", headers={"Authorization": "Bearer test-key"})
+    assert r.status_code == 200
+    assert set(r.json()) == {"snapshot_version", "cards_sha256", "llm_provider", "rerank_enabled"}
+    assert r.json()["snapshot_version"] is None
+    assert r.json()["llm_provider"] == "deepseek"
+    assert r.json()["rerank_enabled"] is False
