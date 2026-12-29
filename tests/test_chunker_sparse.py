@@ -4,7 +4,7 @@ from coach.snapshot import SnapshotCard
 
 
 def card(**kw) -> SnapshotCard:
-    base = dict(id="K001", type="知识", status="active", title="t", summary="s", answer="a", extras="", content_sha256="h")
+    base = dict(id="K001", type="知识", status="active", title="t", summary="", answer="a", extras="", content_sha256="h")
     base.update(kw)
     return SnapshotCard(**base)
 

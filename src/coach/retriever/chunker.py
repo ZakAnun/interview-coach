@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from coach.snapshot import SnapshotCard
 
-FIELDS = ("answer", "extras")
+FIELDS = ("summary", "answer", "extras")
 
 
 @dataclass(frozen=True)
