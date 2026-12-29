@@ -154,3 +154,48 @@ async def next_question(session_id: str, request: Request) -> dict:
         raise HTTPException(status_code=409, detail="no more questions")
     await store.set(session_id, question_id=card.id, question_ids=session.question_ids + [card.id], state="awaiting_answer")
     return {"question": public_question(card)}
+
+
+@router.get("/v1/sessions/{session_id}")
+async def get_session(session_id: str, request: Request) -> dict:
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {
+        "session_id": session.id,
+        "state": session.state,
+        "question_ids": session.question_ids,
+        "current_question_id": session.question_id,
+        "answered_count": len(session.progress),
+        "final_summary": session.final_summary,
+        "last_result": session.result,
+    }
+
+
+@router.post("/v1/sessions/{session_id}/finish")
+async def finish(session_id: str, request: Request) -> dict:
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.state not in ("awaiting_answer", "summarized"):
+        raise HTTPException(status_code=409, detail="finish not available in current state")
+    if session.final_summary is not None:
+        return {"summary": session.final_summary}
+    settings = request.app.state.settings
+    progress_text = "\n".join(
+        f"第{i + 1}题：{p['question_id']} 反馈：{p.get('summary', '')}" for i, p in enumerate(session.progress)
+    ) or "本轮没有作答记录。"
+    messages = [
+        Message("system", "你是面试陪练。根据本轮各题的反馈，给出一段简短的总体评价与改进建议。"),
+        Message("user", progress_text),
+    ]
+    await store.set(session_id, state="summarizing")
+    try:
+        text = await request.app.state.chat_model.complete(messages, settings.chat_model)
+    except Exception as exc:  # noqa: BLE001
+        await store.set(session_id, state="awaiting_answer")
+        raise HTTPException(status_code=502, detail=f"summary generation failed: {exc}") from exc
+    await store.set(session_id, state="summarized", final_summary=text)
+    return {"summary": text}

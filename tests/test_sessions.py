@@ -194,3 +194,22 @@ def test_next_when_no_more_questions():
     asyncio.run(store.set(session.id, question_ids=["K001", "K002"]))
     r = TestClient(app).post(f"/v1/sessions/{session.id}/next", json={}, headers=auth())
     assert r.status_code == 409
+
+
+def test_finish_returns_summary_and_closes():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(f"/v1/sessions/{session['session_id']}/finish", json={}, headers=auth())
+    assert r.status_code == 200
+    assert set(r.json()) == {"summary"}
+    state = c.get(f"/v1/sessions/{session['session_id']}", headers=auth()).json()
+    assert state["state"] == "summarized"
+
+
+def test_finish_failure_returns_502_and_restores_state():
+    app = create_app(Settings(coach_api_key="k", deepseek_api_key="ds"), chat_model=RaisingModel(), index=FakeIndex())
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/finish", json={}, headers=auth())
+    assert r.status_code == 502
+    assert asyncio.run(store.get(session.id)).state == "awaiting_answer"
