@@ -125,3 +125,21 @@ def test_fixed_question_id_is_used():
     r = TestClient(app).post("/v1/sessions", json={}, headers=auth())
     assert r.status_code == 201
     assert r.json()["question"]["id"] == "K002"
+
+
+def test_hint_uses_summary_not_answer():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(f"/v1/sessions/{session['session_id']}/hint", json={}, headers=auth())
+    assert r.status_code == 200
+    assert set(r.json()) == {"hint"}
+    assert "SECRET_ANSWER_K001" not in r.json()["hint"]
+
+
+def test_hint_requires_awaiting_answer():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    asyncio.run(store.set(session.id, state="evaluating"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/hint", json={}, headers=auth())
+    assert r.status_code == 409

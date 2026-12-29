@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from coach.agent.feedback import build_feedback_messages, chunk_to_citation, public_question
 from coach.api.auth import require_auth
 from coach.api.sse import sse_event
+from coach.gateway.base import Message
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -18,6 +19,27 @@ class CreateSessionRequest(BaseModel):
 class AnswerRequest(BaseModel):
     text: str
     client_answer_id: str
+
+
+@router.post("/v1/sessions/{session_id}/hint")
+async def hint(session_id: str, request: Request) -> dict:
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.state != "awaiting_answer":
+        raise HTTPException(status_code=409, detail="hint not available in current state")
+    index = request.app.state.index
+    settings = request.app.state.settings
+    card = index.pick_question(session.question_id)
+    messages = [
+        Message("system", "你是面试陪练。基于题目的提示要点，给用户一句引导性提示，不要给出答案要点原文，也不要评价。"),
+        Message("user", f"题干：{card.title}\n提示要点：{card.summary}"),
+    ]
+    await store.set(session_id, state="hinting")
+    text = await request.app.state.chat_model.complete(messages, settings.chat_model)
+    await store.set(session_id, state="awaiting_answer")
+    return {"hint": text}
 
 
 @router.post("/v1/sessions", status_code=201)
