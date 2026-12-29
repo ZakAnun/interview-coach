@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from coach.retriever.chunker import Chunk, chunk_card
+from coach.retriever.dense import DenseIndex, Embedder
+from coach.retriever.hybrid import rrf_fuse
+from coach.retriever.sparse import BM25Index
+from coach.snapshot import Snapshot, SnapshotCard
+
+
+class SearchIndex:
+    def __init__(self, snapshot: Snapshot, chunks: list[Chunk], bm25: BM25Index, dense: DenseIndex, embedder: Embedder) -> None:
+        self.snapshot = snapshot
+        self.chunks = chunks
+        self.bm25 = bm25
+        self.dense = dense
+        self.embedder = embedder
+
+    @classmethod
+    def build(cls, snapshot: Snapshot, embedder: Embedder) -> "SearchIndex":
+        chunks: list[Chunk] = []
+        for card in snapshot.cards:
+            chunks.extend(chunk_card(card))
+        bm25 = BM25Index()
+        bm25.add(chunks)
+        dense = DenseIndex()
+        if chunks:
+            dense.add(embedder.embed([c.text for c in chunks]), chunks)
+        return cls(snapshot, chunks, bm25, dense, embedder)
+
+    def retrieve(self, question_id: str, query: str, top_k: int = 8) -> list[Chunk]:
+        scoped = [c for c in self.chunks if c.card_id == question_id and c.field in ("answer", "extras")]
+        others = [c for c in self.chunks if c.card_id != question_id and c.field in ("answer", "extras")]
+        picked = self._fuse_rank(scoped, query, top_k)
+        if len(picked) < top_k:
+            picked += self._fuse_rank(others, query, top_k - len(picked))
+        return picked
+
+    def pick_question(self, fixed_id: str | None = None) -> SnapshotCard | None:
+        cards = self.snapshot.active_knowledge_cards()
+        if fixed_id:
+            return next((c for c in cards if c.id == fixed_id), None)
+        return cards[0] if cards else None
+
+    def meta(self) -> dict:
+        return {"source_version": self.snapshot.source_version, "cards_sha256": self.snapshot.cards_sha256}
+
+    def _fuse_rank(self, candidates: list[Chunk], query: str, top_k: int) -> list[Chunk]:
+        if not candidates:
+            return []
+        allowed = {c.chunk_id for c in candidates}
+        sparse = {k: v for k, v in self.bm25.scores(query).items() if k in allowed}
+        dense = {k: v for k, v in self.dense.scores(self.embedder.embed([query])[0]).items() if k in allowed}
+        fused = rrf_fuse([s for s in (sparse, dense) if s])
+        order = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
+        by_id = {c.chunk_id: c for c in candidates}
+        return [by_id[cid] for cid, _ in order if cid in by_id]
