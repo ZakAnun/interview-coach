@@ -225,3 +225,15 @@ def test_answer_records_progress_and_returns_to_awaiting():
     assert updated.state == "awaiting_answer"
     assert len(updated.progress) == 1
     assert updated.progress[0]["question_id"] == "K001"
+
+
+def test_cancel_sets_state_and_flag():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    asyncio.run(store.set(session.id, state="evaluating"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/cancel", json={}, headers=auth())
+    assert r.status_code == 202
+    updated = asyncio.run(store.get(session.id))
+    assert updated.cancel_requested is True
+    assert updated.state == "cancelled"

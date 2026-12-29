@@ -88,6 +88,10 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
             yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
             parts: list[str] = []
             async for delta in model.stream(build_feedback_messages(evidence, body.text), settings.chat_model):
+                if session.cancel_requested:
+                    yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": False, "saved_for_grading": False})
+                    await store.set(session_id, state="cancelled")
+                    return
                 parts.append(delta)
                 yield emit("delta", {"text": delta})
             citations = [chunk_to_citation(c) for c in evidence]
@@ -198,3 +202,15 @@ async def finish(session_id: str, request: Request) -> dict:
         raise HTTPException(status_code=502, detail=f"summary generation failed: {exc}") from exc
     await store.set(session_id, state="summarized", final_summary=text)
     return {"summary": text}
+
+
+@router.post("/v1/sessions/{session_id}/cancel", status_code=202)
+async def cancel(session_id: str, request: Request) -> dict:
+    store = request.app.state.sessions
+    session = await store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    await store.set(session_id, cancel_requested=True)
+    if session.state in ("evaluating", "hinting", "summarizing"):
+        await store.set(session_id, state="cancelled")
+    return {"status": "accepted"}
