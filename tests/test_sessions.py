@@ -213,3 +213,15 @@ def test_finish_failure_returns_502_and_restores_state():
     r = TestClient(app).post(f"/v1/sessions/{session.id}/finish", json={}, headers=auth())
     assert r.status_code == 502
     assert asyncio.run(store.get(session.id)).state == "awaiting_answer"
+
+
+def test_answer_records_progress_and_returns_to_awaiting():
+    app = make_app()
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    r = TestClient(app).post(f"/v1/sessions/{session.id}/answers", json={"text": "我的回答", "client_answer_id": "p1"}, headers=auth())
+    assert r.status_code == 200
+    updated = asyncio.run(store.get(session.id))
+    assert updated.state == "awaiting_answer"
+    assert len(updated.progress) == 1
+    assert updated.progress[0]["question_id"] == "K001"

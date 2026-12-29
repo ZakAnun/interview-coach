@@ -65,7 +65,7 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if session.state == "done" and session.last_answer_id == body.client_answer_id and session.result:
+    if session.state == "awaiting_answer" and session.last_answer_id == body.client_answer_id and session.result:
         return _replay(session)
     if session.state == "evaluating":
         raise HTTPException(status_code=409, detail="answer is being evaluated")
@@ -100,19 +100,18 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
                 yield emit("usage", usage_data)
             summary = "".join(parts)
             result = {"summary": summary, "citations": citations}
-            await store.set(session_id, state="done", result=result, usage=usage_data)
-            from coach.records.recorder import FeedbackRecord, record_feedback
-            record_feedback(
-                FeedbackRecord(
-                    session_id=session_id,
-                    question_id=session.question_id,
-                    client_answer_id=body.client_answer_id,
-                    evidence=citations,
-                    usage={"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens, "latency_ms": usage.latency_ms, "provider": usage.provider} if usage else None,
-                    state="done",
-                ),
-                settings.records_path,
+            await store.set(session_id, state="recording")
+            from coach.tools.progress_record import progress_record
+            await progress_record(
+                "recording", settings.records_path,
+                session_id=session_id,
+                question_id=session.question_id,
+                client_answer_id=body.client_answer_id,
+                evidence=citations,
+                usage=usage_data,
             )
+            session.progress.append({"question_id": session.question_id, "summary": summary, "citations": citations})
+            await store.set(session_id, state="awaiting_answer", result=result, usage=usage_data)
             yield emit("done", result)
         except Exception as exc:  # noqa: BLE001
             await store.set(session_id, state="saved_for_grading")
