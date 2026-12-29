@@ -28,6 +28,7 @@ def test_retrieve_expands_to_other_cards():
     chunks = idx.retrieve("K002", "SSE", top_k=10)
     cards = {c.card_id for c in chunks}
     assert "K001" in cards  # K001 只可能经“扩到其他知识卡”进入，用于验证扩展
+    assert "A001" not in cards  # 算法卡不得进入知识题的评价证据
 
 
 def test_pick_question_returns_active_knowledge():

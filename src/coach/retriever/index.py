@@ -29,7 +29,8 @@ class SearchIndex:
 
     def retrieve(self, question_id: str, query: str, top_k: int = 8) -> list[Chunk]:
         scoped = [c for c in self.chunks if c.card_id == question_id and c.field in ("answer", "extras")]
-        others = [c for c in self.chunks if c.card_id != question_id and c.field in ("answer", "extras")]
+        knowledge_ids = {c.id for c in self.snapshot.cards if c.type == "知识"}
+        others = [c for c in self.chunks if c.card_id != question_id and c.card_id in knowledge_ids and c.field in ("answer", "extras")]
         picked = self._fuse_rank(scoped, query, top_k)
         if len(picked) < top_k:
             picked += self._fuse_rank(others, query, top_k - len(picked))
