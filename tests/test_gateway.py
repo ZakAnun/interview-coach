@@ -1,8 +1,6 @@
-import json
-
 from coach.config import Settings
-from coach.gateway.base import Message, create_chat_model
-from coach.gateway.deepseek import DeepSeekChatModel, delta_from_sse_chunk
+from coach.gateway.base import create_chat_model
+from coach.gateway.deepseek import DeepSeekChatModel, iter_stream_deltas
 from coach.gateway.usage import Usage
 
 
@@ -21,11 +19,23 @@ def test_create_chat_model_rejects_unknown_provider():
         raise AssertionError("expected ValueError")
 
 
-def test_delta_from_sse_chunk():
-    payload = json.dumps({"choices": [{"delta": {"content": "你好"}}]})
-    assert delta_from_sse_chunk(payload) == "你好"
-    assert delta_from_sse_chunk("[DONE]") is None
-    assert delta_from_sse_chunk(json.dumps({"choices": [{"delta": {}}]})) is None
+def test_iter_stream_deltas_yields_delta_and_stops_at_done():
+    lines = [
+        'data: {"choices":[{"delta":{"content":"你"}}]}',
+        "data: [DONE]",
+    ]
+    out = list(iter_stream_deltas(lines))
+    assert [(d, u) for d, u in out] == [("你", {})]
+
+
+def test_iter_stream_deltas_extracts_usage_and_skips_empty_delta():
+    lines = [
+        'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}',
+        'data: {"choices":[{"delta":{"content":"好"}}]}',
+    ]
+    out = list(iter_stream_deltas(lines))
+    assert [d for d, _ in out] == ["好"]
+    assert out[0][1] == {"prompt_tokens": 5, "completion_tokens": 2}
 
 
 def test_usage_defaults():
