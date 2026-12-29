@@ -5,3 +5,5 @@ __pycache__/
 /records/
 *.snapshot.json
 .env
+*.egg-info/
+build/

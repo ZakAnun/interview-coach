@@ -114,3 +114,14 @@ def test_inflight_submit_returns_409():
     asyncio.run(store.set(session.id, state="evaluating"))
     r = TestClient(app).post(f"/v1/sessions/{session.id}/answers", json={"text": "x", "client_answer_id": "a1"}, headers=auth())
     assert r.status_code == 409
+
+
+def test_fixed_question_id_is_used():
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds", fixed_question_id="K002"),
+        chat_model=FakeModel(),
+        index=FakeIndex(),
+    )
+    r = TestClient(app).post("/v1/sessions", json={}, headers=auth())
+    assert r.status_code == 201
+    assert r.json()["question"]["id"] == "K002"

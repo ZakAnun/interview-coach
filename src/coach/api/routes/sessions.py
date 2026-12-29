@@ -25,7 +25,8 @@ async def create_session(body: CreateSessionRequest, request: Request) -> dict:
     index = request.app.state.index
     if index is None:
         raise HTTPException(status_code=503, detail="snapshot not loaded")
-    card = index.pick_question(body.question_id)
+    settings = request.app.state.settings
+    card = index.pick_question(body.question_id or settings.fixed_question_id)
     if card is None:
         raise HTTPException(status_code=422, detail="question not available")
     session = await request.app.state.sessions.create(card.id)
