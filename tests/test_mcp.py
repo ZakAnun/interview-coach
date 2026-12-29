@@ -40,7 +40,7 @@ def test_mcp_exposes_four_tools():
 
 def test_mcp_call_question_query_public_only():
     server = build_mcp_server(build_index(), FakeModel(), Settings(coach_api_key="k", deepseek_api_key="ds"), "/tmp")
-    result = server.call_tool("question_query", {"exclude_ids": ["K001"]})
+    result = server.call_tool("question_query", {"exclude_ids": ["K001"]}, state="awaiting_answer")
     assert set(result) == {"available", "question"}
     assert "answer" not in str(result)
 
@@ -49,6 +49,16 @@ def test_mcp_call_blocked_state_raises():
     server = build_mcp_server(build_index(), FakeModel(), Settings(coach_api_key="k", deepseek_api_key="ds"), "/tmp")
     try:
         server.call_tool("answer_read", {"question_id": "K001", "query": "x"}, state="awaiting_answer")
+    except McpToolError:
+        pass
+    else:
+        raise AssertionError("expected McpToolError")
+
+
+def test_mcp_missing_state_raises():
+    server = build_mcp_server(build_index(), FakeModel(), Settings(coach_api_key="k", deepseek_api_key="ds"), "/tmp")
+    try:
+        server.call_tool("answer_read", {"question_id": "K001", "query": "x"})
     except McpToolError:
         pass
     else:

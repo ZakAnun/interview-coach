@@ -262,3 +262,9 @@ def test_submit_increments_generation():
     updated = asyncio.run(store.get(session.id))
     assert updated.generation == gen0 + 1
 
+
+def test_get_session_returns_question():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    state = c.get(f"/v1/sessions/{session['session_id']}", headers=auth()).json()
+    assert set(state["question"]) == {"id", "type", "title"}

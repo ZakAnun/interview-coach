@@ -97,6 +97,12 @@ async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
                     return
                 parts.append(delta)
                 yield emit("delta", {"text": delta})
+            if session.generation != my_generation:
+                return
+            if session.cancel_requested and session.generation == my_generation:
+                yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": False, "saved_for_grading": False})
+                await store.set(session_id, state="cancelled")
+                return
             citations = [chunk_to_citation(c) for c in evidence]
             for citation in citations:
                 yield emit("citation", citation)
@@ -168,9 +174,12 @@ async def get_session(session_id: str, request: Request) -> dict:
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    index = request.app.state.index
+    card = index.pick_question(session.question_id) if index is not None else None
     return {
         "session_id": session.id,
         "state": session.state,
+        "question": public_question(card) if card is not None else None,
         "question_ids": session.question_ids,
         "current_question_id": session.question_id,
         "answered_count": len(session.progress),

@@ -35,7 +35,9 @@ class McpServer:
         spec = tool_registry.REGISTRY.get(name)
         if spec is None:
             raise McpToolError(f"unknown tool {name}")
-        effective_state = state if state is not None else sorted(spec.allowed_states)[0]
+        if state is None:
+            raise McpToolError(f"tool {name} requires an explicit state")
+        effective_state = state
         args = dict(arguments)
         try:
             return asyncio.run(_invoke(spec, args, effective_state, self.index, self.model, self.settings, self.records_path))
