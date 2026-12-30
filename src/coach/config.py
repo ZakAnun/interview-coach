@@ -17,6 +17,9 @@ class Settings:
     fixed_question_id: str | None = None
     base_url: str = "http://127.0.0.1:8000"
     records_path: str = "records"
+    rate_limit_requests: int = 120
+    rate_limit_window: int = 60
+    max_request_bytes: int = 1_000_000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -32,4 +35,7 @@ class Settings:
             fixed_question_id=os.environ.get("COACH_FIXED_QUESTION_ID"),
             base_url=os.environ.get("BASE_URL", "http://127.0.0.1:8000"),
             records_path=os.environ.get("RECORDS_PATH", "records"),
+            rate_limit_requests=int(os.environ.get("RATE_LIMIT_REQUESTS", "120")),
+            rate_limit_window=int(os.environ.get("RATE_LIMIT_WINDOW", "60")),
+            max_request_bytes=int(os.environ.get("MAX_REQUEST_BYTES", "1000000")),
         )

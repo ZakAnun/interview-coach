@@ -15,6 +15,9 @@ def create_app(
     index=None,
 ) -> FastAPI:
     app = FastAPI(title="interview-coach")
+    from coach.api.middleware import BodySizeLimitMiddleware, RateLimitMiddleware
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
+    app.add_middleware(RateLimitMiddleware, max_requests=settings.rate_limit_requests, window_seconds=settings.rate_limit_window)
     app.state.settings = settings
     app.state.chat_model = chat_model or create_chat_model(settings)
     app.state.index = index
