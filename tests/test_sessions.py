@@ -320,6 +320,81 @@ class FlakyStreamModel(FakeModel):
         yield "评价：覆盖了要点 [1]。"
 
 
+class EmptyIndex(FakeIndex):
+    def retrieve(self, question_id, query, top_k=8):
+        return []
+
+
+def test_empty_retrieval_records_badcase(tmp_path):
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds", records_path=str(tmp_path)),
+        chat_model=FakeModel(),
+        index=EmptyIndex(),
+    )
+    c = TestClient(app)
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert r.status_code == 200
+    lines = (tmp_path / "badcases.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    data = json.loads(lines[0])
+    assert data["attribution"] in {"retrieval", "no_answer"}
+
+
+class DegradedIndex(FakeIndex):
+    def __init__(self):
+        super().__init__()
+        self.last_degradation = None
+
+    def retrieve(self, question_id, query, top_k=8):
+        chunks = super().retrieve(question_id, query, top_k)
+        self.last_degradation = "rerank"
+        return chunks
+
+
+def test_rerank_fallback_records_badcase(tmp_path):
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds", records_path=str(tmp_path)),
+        chat_model=FakeModel(),
+        index=DegradedIndex(),
+    )
+    c = TestClient(app)
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert r.status_code == 200
+    lines = (tmp_path / "badcases.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    data = json.loads(lines[0])
+    assert data["attribution"] in {"rerank", "degradation"}
+    assert data["question_id"] == "K001"
+
+
+def test_llm_failure_records_badcase(tmp_path):
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds", records_path=str(tmp_path)),
+        chat_model=FlakyStreamModel(),
+        index=FakeIndex(),
+    )
+    session = TestClient(app).post("/v1/sessions", json={}, headers=auth()).json()
+    r = TestClient(app).post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert r.status_code == 200
+    assert "event: error" in r.text
+    lines = (tmp_path / "badcases.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    data = json.loads(lines[0])
+    assert data["attribution"] in {"generation", "degradation"}
+    assert data["question_id"] == "K001"
+
+
 def test_llm_failure_can_retry_same_answer():
     app = create_app(
         Settings(coach_api_key="k", deepseek_api_key="ds"),

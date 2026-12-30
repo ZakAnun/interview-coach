@@ -10,6 +10,7 @@ from coach.agent.feedback import citation_to_chunk, public_question, sanitize_hi
 from coach.api.auth import require_auth
 from coach.api.sse import sse_event
 from coach.gateway.base import Message
+from coach.records.recorder import record_badcase
 from coach.tools.answer_read import answer_read
 from coach.tools.evaluate import evaluate_stream
 from coach.tools.progress_record import progress_record
@@ -133,6 +134,22 @@ async def submit_answer(
                 yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
                 yield emit("tool", {"name": "answer_read", "status": "started"})
                 retrieved = await answer_read(index, "evaluating", session.question_id, body.text)
+                if not retrieved["chunks"]:
+                    record_badcase(
+                        settings.records_path,
+                        attribution="retrieval",
+                        session_id=session_id,
+                        question_id=session.question_id,
+                        detail="empty retrieval",
+                    )
+                if getattr(index, "last_degradation", None) == "rerank":
+                    record_badcase(
+                        settings.records_path,
+                        attribution="rerank",
+                        session_id=session_id,
+                        question_id=session.question_id,
+                        detail="rerank fallback",
+                    )
                 evidence = [citation_to_chunk(chunk, order) for order, chunk in enumerate(retrieved["chunks"])]
                 citations = retrieved["chunks"]
                 yield emit("tool", {"name": "answer_read", "status": "finished"})
@@ -208,6 +225,13 @@ async def submit_answer(
                     events=recorded,
                 )
             except Exception as exc:  # noqa: BLE001
+                record_badcase(
+                    settings.records_path,
+                    attribution="generation",
+                    session_id=session_id,
+                    question_id=session.question_id,
+                    detail=str(exc),
+                )
                 yield emit("error", {"code": "llm_unavailable", "message": str(exc), "retryable": True, "saved_for_grading": True})
                 await store.set(session_id, state="saved_for_grading", events=recorded)
         finally:

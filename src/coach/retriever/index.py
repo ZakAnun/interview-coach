@@ -7,16 +7,29 @@ from coach.retriever.sparse import BM25Index
 from coach.snapshot import Snapshot, SnapshotCard
 
 
+_UNSET = object()
+
+
 class SearchIndex:
-    def __init__(self, snapshot: Snapshot, chunks: list[Chunk], bm25: BM25Index, dense: DenseIndex, embedder: Embedder) -> None:
+    def __init__(
+        self,
+        snapshot: Snapshot,
+        chunks: list[Chunk],
+        bm25: BM25Index,
+        dense: DenseIndex,
+        embedder: Embedder,
+        reranker=None,
+    ) -> None:
         self.snapshot = snapshot
         self.chunks = chunks
         self.bm25 = bm25
         self.dense = dense
         self.embedder = embedder
+        self.reranker = reranker
+        self.last_degradation: str | None = None
 
     @classmethod
-    def build(cls, snapshot: Snapshot, embedder: Embedder) -> "SearchIndex":
+    def build(cls, snapshot: Snapshot, embedder: Embedder, reranker=None) -> "SearchIndex":
         chunks: list[Chunk] = []
         for card in snapshot.cards:
             chunks.extend(chunk_card(card))
@@ -25,9 +38,10 @@ class SearchIndex:
         dense = DenseIndex()
         if chunks:
             dense.add(embedder.embed([c.text for c in chunks]), chunks)
-        return cls(snapshot, chunks, bm25, dense, embedder)
+        return cls(snapshot, chunks, bm25, dense, embedder, reranker=reranker)
 
-    def retrieve(self, question_id: str, query: str, top_k: int = 8, reranker=None, mode: str = "hybrid") -> list[Chunk]:
+    def retrieve(self, question_id: str, query: str, top_k: int = 8, reranker=_UNSET, mode: str = "hybrid") -> list[Chunk]:
+        self.last_degradation = None
         scoped = [c for c in self.chunks if c.card_id == question_id and c.field in ("answer", "extras")]
         knowledge_ids = {c.id for c in self.snapshot.cards if c.type == "知识"}
         others = [c for c in self.chunks if c.card_id != question_id and c.card_id in knowledge_ids and c.field in ("answer", "extras")]
@@ -35,11 +49,12 @@ class SearchIndex:
         picked = self._fuse_rank(scoped, query, batch, mode)
         if len(picked) < batch:
             picked += self._fuse_rank(others, query, batch - len(picked), mode)
-        if reranker is not None and len(picked) > 1:
+        active = self.reranker if reranker is _UNSET else reranker
+        if active is not None and len(picked) > 1:
             try:
-                picked = reranker.rerank(query, picked)
+                picked = active.rerank(query, picked)
             except Exception:
-                pass
+                self.last_degradation = "rerank"
         return picked[:top_k]
 
     def pick_question(self, fixed_id: str | None = None) -> SnapshotCard | None:

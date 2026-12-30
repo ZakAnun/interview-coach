@@ -28,7 +28,7 @@ class CrossEncoderReranker:
             scores = pool.submit(self._model.predict, pairs).result(timeout=self._timeout_ms / 1000)
         except Exception:
             pool.shutdown(wait=False, cancel_futures=True)
-            return list(chunks)
+            raise
         pool.shutdown(wait=False)
         ranked = sorted(zip(scores, chunks), key=lambda item: -item[0])
         return [chunk for _, chunk in ranked]

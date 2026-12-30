@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from coach.app import create_app
@@ -83,3 +85,15 @@ class RaisingModel:
 def test_command_llm_failure_returns_503():
     r = client(RaisingModel()).post("/v1/command", json={"utterance": "打开日历", "os": "android"}, headers=auth())
     assert r.status_code == 503
+
+
+def test_command_llm_failure_records_badcase(tmp_path):
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds", records_path=str(tmp_path)),
+        chat_model=RaisingModel(),
+    )
+    r = TestClient(app).post("/v1/command", json={"utterance": "打开日历", "os": "android"}, headers=auth())
+    assert r.status_code == 503
+    lines = (tmp_path / "badcases.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    data = json.loads(lines[0])
+    assert data["attribution"] == "degradation"

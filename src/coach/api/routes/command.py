@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from coach.api.auth import require_auth
 from coach.command import command_messages, parse_command_response
+from coach.records.recorder import record_badcase
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -23,5 +24,10 @@ async def command(body: CommandRequest, request: Request) -> dict:
     try:
         text = await model.complete(command_messages(body.utterance, body.os), settings.command_model)
     except Exception as exc:  # noqa: BLE001
+        record_badcase(
+            settings.records_path,
+            attribution="degradation",
+            detail="command model unavailable",
+        )
         raise HTTPException(status_code=503, detail="command model unavailable") from exc
     return parse_command_response(text)

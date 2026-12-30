@@ -65,6 +65,34 @@ def test_answer_read_gating_and_fields():
     assert all(c["field"] in ("answer", "extras") for c in result["chunks"])
 
 
+class ReverseReranker:
+    def rerank(self, query, chunks):
+        return list(reversed(chunks))
+
+
+def test_retrieve_rerank_failure_sets_degradation():
+    idx = build_index()
+    idx.reranker = ReverseReranker()
+
+    class Boom:
+        def rerank(self, query, chunks):
+            raise RuntimeError("rerank down")
+
+    idx.reranker = Boom()
+    chunks = idx.retrieve("K002", "SSE", top_k=2)
+    assert chunks
+    assert idx.last_degradation == "rerank"
+
+
+def test_answer_read_uses_index_reranker():
+    idx = build_index()
+    baseline = asyncio.run(answer_read(idx, "evaluating", "K002", "SSE"))
+    assert len(baseline["chunks"]) > 1
+    idx.reranker = ReverseReranker()
+    reranked = asyncio.run(answer_read(idx, "evaluating", "K002", "SSE"))
+    assert [c["fragment"] for c in reranked["chunks"]] == list(reversed([c["fragment"] for c in baseline["chunks"]]))
+
+
 def test_evaluate_collects_stream():
     settings = Settings(coach_api_key="k", deepseek_api_key="ds")
     result = asyncio.run(evaluate(FakeModel(), settings, "evaluating", [], "我的回答"))

@@ -6,6 +6,7 @@ from coach.app import create_app
 from coach.config import Settings
 from coach.retriever.dense import SentenceTransformerEmbedder
 from coach.retriever.index import SearchIndex
+from coach.retriever.rerank import CrossEncoderReranker
 from coach.snapshot import load_snapshot
 
 
@@ -14,7 +15,8 @@ def build_app():
     index = None
     if settings.snapshot_path:
         embedder = SentenceTransformerEmbedder(settings.embedding_model)
-        index = SearchIndex.build(load_snapshot(settings.snapshot_path), embedder)
+        reranker = CrossEncoderReranker() if settings.rerank_enabled else None
+        index = SearchIndex.build(load_snapshot(settings.snapshot_path), embedder, reranker=reranker)
     return create_app(settings, index=index)
 
 

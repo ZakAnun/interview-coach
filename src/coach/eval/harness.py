@@ -18,7 +18,7 @@ class EvalResult:
 
 
 def run_case(index, case, reranker=None, mode: str = "hybrid", top_k: int = 8) -> EvalResult:
-    chunks = index.retrieve(case.question_id, case.answer, top_k, reranker, mode)
+    chunks = index.retrieve(case.question_id, case.question, top_k, reranker, mode)
     retrieved = [chunk_key(c.card_id, c.field, c.text) for c in chunks]
     gold = [chunk_key(g.card_id, g.field, g.fragment) for g in case.gold_chunks]
     return EvalResult(case.question_id, retrieved, gold)

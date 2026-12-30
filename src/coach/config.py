@@ -14,6 +14,7 @@ class Settings:
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
     rerank_enabled: bool = False
     snapshot_path: str | None = None
+    eval_path: str | None = None
     fixed_question_id: str | None = None
     base_url: str = "http://127.0.0.1:8000"
     records_path: str = "records"
@@ -32,6 +33,7 @@ class Settings:
             embedding_model=os.environ.get("EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5"),
             rerank_enabled=os.environ.get("RERANK_ENABLED", "false").lower() == "true",
             snapshot_path=os.environ.get("SNAPSHOT_PATH"),
+            eval_path=os.environ.get("EVAL_PATH"),
             fixed_question_id=os.environ.get("COACH_FIXED_QUESTION_ID"),
             base_url=os.environ.get("BASE_URL", "http://127.0.0.1:8000"),
             records_path=os.environ.get("RECORDS_PATH", "records"),

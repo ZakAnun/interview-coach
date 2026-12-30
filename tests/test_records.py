@@ -12,6 +12,22 @@ def test_record_feedback_writes_jsonl(tmp_path):
     assert data["session_id"] == "s1" and data["state"] == "done"
 
 
+def test_record_badcase_writes_jsonl(tmp_path):
+    from coach.records.recorder import record_badcase
+
+    record_badcase(
+        str(tmp_path),
+        attribution="generation",
+        session_id="s1",
+        question_id="K001",
+        detail="llm down",
+    )
+    lines = (tmp_path / "badcases.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    data = json.loads(lines[0])
+    assert data["attribution"] == "generation"
+    assert data["session_id"] == "s1"
+
+
 def test_attribution_class():
     assert attribution_class("retrieval") == "retrieval"
     try:

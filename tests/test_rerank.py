@@ -78,12 +78,28 @@ class SlowPredictModel:
         return [0.0] * len(pairs)
 
 
+def test_index_default_reranker_is_used_when_retrieve_omits_reranker():
+    idx = build()
+    idx.reranker = FixedOrderReranker(["K002:extras:0", "K002:answer:0", "K001:answer:0"])
+    chunks = idx.retrieve("K002", "SSE", top_k=2)
+    assert [c.chunk_id for c in chunks] == ["K002:extras:0", "K002:answer:0"]
+
+
+def test_explicit_none_reranker_skips_index_default():
+    idx = build()
+    baseline = idx.retrieve("K002", "SSE 流式推送", top_k=2, reranker=None)
+    idx.reranker = FixedOrderReranker(["K002:extras:0", "K002:answer:0"])
+    skipped = idx.retrieve("K002", "SSE 流式推送", top_k=2, reranker=None)
+    assert [c.chunk_id for c in skipped] == [c.chunk_id for c in baseline]
+
+
 def test_cross_encoder_timeout_skips_rerank():
     import time
     reranker = CrossEncoderReranker(timeout_ms=50)
     reranker._model = SlowPredictModel()
-    a = Chunk("a:answer:0", "a", "answer", 0, "x", "h")
-    b = Chunk("b:answer:0", "b", "answer", 0, "y", "h")
+    idx = build()
     start = time.monotonic()
-    assert reranker.rerank("q", [a, b]) == [a, b]
+    chunks = idx.retrieve("K002", "SSE", top_k=2, reranker=reranker)
+    assert chunks
+    assert idx.last_degradation == "rerank"
     assert time.monotonic() - start < 0.15
