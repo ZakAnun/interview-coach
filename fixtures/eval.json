@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "question_id": "K001",
+      "question": "什么是 HashMap？",
+      "answer": "基于哈希表，冲突用链表与红黑树解决。",
+      "gold_chunks": [
+        {"card_id": "K001", "field": "answer", "fragment": "HashMap 基于哈希表，冲突用链表与红黑树解决。SECRET_ANSWER_K001"}
+      ]
+    },
+    {
+      "question_id": "K002",
+      "question": "什么是 SSE？",
+      "answer": "服务端到客户端的单向流式推送。",
+      "gold_chunks": [
+        {"card_id": "K002", "field": "answer", "fragment": "SSE 是服务端到客户端的单向流式推送。"}
+      ]
+    }
+  ]
+}
