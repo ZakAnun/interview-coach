@@ -79,8 +79,11 @@ class SlowPredictModel:
 
 
 def test_cross_encoder_timeout_skips_rerank():
+    import time
     reranker = CrossEncoderReranker(timeout_ms=50)
     reranker._model = SlowPredictModel()
     a = Chunk("a:answer:0", "a", "answer", 0, "x", "h")
     b = Chunk("b:answer:0", "b", "answer", 0, "y", "h")
+    start = time.monotonic()
     assert reranker.rerank("q", [a, b]) == [a, b]
+    assert time.monotonic() - start < 0.15

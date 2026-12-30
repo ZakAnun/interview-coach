@@ -23,10 +23,12 @@ class CrossEncoderReranker:
             from sentence_transformers import CrossEncoder
             self._model = CrossEncoder(self._model_name)
         pairs = [(query, c.text) for c in chunks]
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                scores = pool.submit(self._model.predict, pairs).result(timeout=self._timeout_ms / 1000)
+            scores = pool.submit(self._model.predict, pairs).result(timeout=self._timeout_ms / 1000)
         except Exception:
+            pool.shutdown(wait=False, cancel_futures=True)
             return list(chunks)
+        pool.shutdown(wait=False)
         ranked = sorted(zip(scores, chunks), key=lambda item: -item[0])
         return [chunk for _, chunk in ranked]
