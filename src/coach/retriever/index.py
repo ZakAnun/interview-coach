@@ -36,7 +36,10 @@ class SearchIndex:
         if len(picked) < batch:
             picked += self._fuse_rank(others, query, batch - len(picked), mode)
         if reranker is not None and len(picked) > 1:
-            picked = reranker.rerank(query, picked)
+            try:
+                picked = reranker.rerank(query, picked)
+            except Exception:
+                pass
         return picked[:top_k]
 
     def pick_question(self, fixed_id: str | None = None) -> SnapshotCard | None:

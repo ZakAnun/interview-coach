@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
+from coach.retriever.chunker import Chunk
 from coach.retriever.index import SearchIndex
 from coach.retriever.rerank import CrossEncoderReranker
 from coach.snapshot import load_snapshot
@@ -57,3 +58,29 @@ def test_mode_sparse_only_uses_bm25():
 def test_mode_dense_only_with_zero_embedder_is_empty():
     idx = build()  # ZeroEmbedder 稠密分数为空
     assert idx.retrieve("K002", "SSE", top_k=2, mode="dense_only") == []
+
+
+class RaisingReranker:
+    def rerank(self, query, chunks):
+        raise RuntimeError("rerank down")
+
+
+def test_retrieve_falls_back_when_rerank_fails():
+    idx = build()
+    chunks = idx.retrieve("K002", "SSE", top_k=2, reranker=RaisingReranker())
+    assert chunks and chunks[0].card_id == "K002"
+
+
+class SlowPredictModel:
+    def predict(self, pairs):
+        import time
+        time.sleep(0.2)
+        return [0.0] * len(pairs)
+
+
+def test_cross_encoder_timeout_skips_rerank():
+    reranker = CrossEncoderReranker(timeout_ms=50)
+    reranker._model = SlowPredictModel()
+    a = Chunk("a:answer:0", "a", "answer", 0, "x", "h")
+    b = Chunk("b:answer:0", "b", "answer", 0, "y", "h")
+    assert reranker.rerank("q", [a, b]) == [a, b]
