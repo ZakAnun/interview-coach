@@ -27,14 +27,17 @@ class SearchIndex:
             dense.add(embedder.embed([c.text for c in chunks]), chunks)
         return cls(snapshot, chunks, bm25, dense, embedder)
 
-    def retrieve(self, question_id: str, query: str, top_k: int = 8) -> list[Chunk]:
+    def retrieve(self, question_id: str, query: str, top_k: int = 8, reranker=None, mode: str = "hybrid") -> list[Chunk]:
         scoped = [c for c in self.chunks if c.card_id == question_id and c.field in ("answer", "extras")]
         knowledge_ids = {c.id for c in self.snapshot.cards if c.type == "知识"}
         others = [c for c in self.chunks if c.card_id != question_id and c.card_id in knowledge_ids and c.field in ("answer", "extras")]
-        picked = self._fuse_rank(scoped, query, top_k)
-        if len(picked) < top_k:
-            picked += self._fuse_rank(others, query, top_k - len(picked))
-        return picked
+        batch = top_k * 2
+        picked = self._fuse_rank(scoped, query, batch, mode)
+        if len(picked) < batch:
+            picked += self._fuse_rank(others, query, batch - len(picked), mode)
+        if reranker is not None and len(picked) > 1:
+            picked = reranker.rerank(query, picked)
+        return picked[:top_k]
 
     def pick_question(self, fixed_id: str | None = None) -> SnapshotCard | None:
         cards = self.snapshot.active_knowledge_cards()
@@ -50,13 +53,18 @@ class SearchIndex:
     def meta(self) -> dict:
         return {"source_version": self.snapshot.source_version, "cards_sha256": self.snapshot.cards_sha256}
 
-    def _fuse_rank(self, candidates: list[Chunk], query: str, top_k: int) -> list[Chunk]:
+    def _fuse_rank(self, candidates: list[Chunk], query: str, top_k: int, mode: str = "hybrid") -> list[Chunk]:
         if not candidates:
             return []
         allowed = {c.chunk_id for c in candidates}
         sparse = {k: v for k, v in self.bm25.scores(query).items() if k in allowed}
         dense = {k: v for k, v in self.dense.scores(self.embedder.embed([query])[0]).items() if k in allowed}
-        fused = rrf_fuse([s for s in (sparse, dense) if s])
+        if mode == "dense_only":
+            fused = dense
+        elif mode == "sparse_only":
+            fused = sparse
+        else:
+            fused = rrf_fuse([s for s in (sparse, dense) if s])
         order = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
         by_id = {c.chunk_id: c for c in candidates}
         return [by_id[cid] for cid, _ in order if cid in by_id]
