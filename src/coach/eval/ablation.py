@@ -24,19 +24,33 @@ def main() -> int:
     index = SearchIndex.build(load_snapshot(args.snapshot), SentenceTransformerEmbedder("BAAI/bge-small-zh-v1.5"))
     eval_set = load_eval_set(args.eval)
 
-    reranker = None
-    rerank_ms = None
+    class TimedReranker:
+        def __init__(self, inner):
+            self.inner = inner
+            self.latencies_ms: list[float] = []
+
+        def rerank(self, query, chunks):
+            start = time.monotonic()
+            result = self.inner.rerank(query, chunks)
+            self.latencies_ms.append((time.monotonic() - start) * 1000)
+            return result
+
+    def p50(values):
+        if not values:
+            return None
+        ordered = sorted(values)
+        return ordered[len(ordered) // 2]
+
     if args.rerank:
-        reranker = CrossEncoderReranker("BAAI/bge-reranker-base")
-        start = time.monotonic()
-        report = run_ablation(index, eval_set, reranker, args.mode, args.top_k)
-        rerank_ms = round((time.monotonic() - start) * 1000)
+        timed = TimedReranker(CrossEncoderReranker("BAAI/bge-reranker-base"))
+        report = run_ablation(index, eval_set, timed, args.mode, args.top_k)
+        report["rerank_p50_ms"] = round(p50(timed.latencies_ms), 2) if timed.latencies_ms else None
+        report["rerank_calls"] = len(timed.latencies_ms)
     else:
         report = run_ablation(index, eval_set, None, args.mode, args.top_k)
 
     report["mode"] = args.mode
     report["rerank"] = args.rerank
-    report["rerank_total_ms"] = rerank_ms
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
