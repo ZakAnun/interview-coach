@@ -1,0 +1,33 @@
+services:
+  coach:
+    build: .
+    environment:
+      COACH_API_KEY: ${COACH_API_KEY}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      SNAPSHOT_PATH: /data/snapshot.json
+    volumes:
+      - ${SNAPSHOT_PATH:-./fixtures/snapshot.json}:/data/snapshot.json:ro
+      - coach-records:/app/records
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      COACH_DOMAIN: ${COACH_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - coach
+    restart: unless-stopped
+
+volumes:
+  coach-records:
+  caddy-data:
+  caddy-config:
