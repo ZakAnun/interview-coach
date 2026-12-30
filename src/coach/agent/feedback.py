@@ -4,6 +4,8 @@ from coach.gateway.base import Message
 from coach.retriever.chunker import Chunk
 from coach.snapshot import SnapshotCard
 
+HINT_FALLBACK = "先抓住题目在问什么，再用自己的话组织要点。"
+
 
 def public_question(card: SnapshotCard) -> dict:
     return {"id": card.id, "type": card.type, "title": card.title}
@@ -26,3 +28,23 @@ def chunk_to_citation(chunk: Chunk) -> dict:
         "fragment": chunk.text,
         "content_sha256": chunk.content_sha256,
     }
+
+
+def citation_to_chunk(citation: dict, order: int = 0) -> Chunk:
+    return Chunk(
+        chunk_id=f"{citation['card_id']}:{citation['field']}:{order}",
+        card_id=citation["card_id"],
+        field=citation["field"],
+        order=order,
+        text=citation["fragment"],
+        content_sha256=citation["content_sha256"],
+    )
+
+
+def sanitize_hint(text: str, summary: str, answer: str) -> str:
+    cleaned = text or ""
+    for secret in (summary, answer):
+        if secret:
+            cleaned = cleaned.replace(secret, "")
+    cleaned = " ".join(cleaned.split())
+    return cleaned or HINT_FALLBACK

@@ -6,6 +6,7 @@ from coach.agent.session import SessionStore
 from coach.api.routes import command, health, meta, sessions
 from coach.config import Settings
 from coach.gateway.base import ChatModel, create_chat_model
+from coach import tools as _tools  # noqa: F401
 
 
 def create_app(

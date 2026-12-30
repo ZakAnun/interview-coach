@@ -17,6 +17,10 @@ class Session:
     final_summary: str | None = None
     cancel_requested: bool = False
     generation: int = 0
+    events: list[dict] = field(default_factory=list)
+
+    def answered_current(self) -> bool:
+        return any(item.get("question_id") == self.question_id for item in self.progress)
 
 
 class SessionStore:

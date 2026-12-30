@@ -20,5 +20,8 @@ async def command(body: CommandRequest, request: Request) -> dict:
         raise HTTPException(status_code=422, detail="os must be android or ios")
     model = request.app.state.chat_model
     settings = request.app.state.settings
-    text = await model.complete(command_messages(body.utterance, body.os), settings.command_model)
+    try:
+        text = await model.complete(command_messages(body.utterance, body.os), settings.command_model)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="command model unavailable") from exc
     return parse_command_response(text)

@@ -8,6 +8,7 @@ from coach.tools.answer_read import answer_read
 from coach.tools.evaluate import evaluate
 from coach.tools.gating import StateGateError, require_state
 from coach.tools.question_query import question_query
+import coach.tools  # noqa: F401
 from coach.tools.registry import list_tools
 from coach.retriever.chunker import Chunk
 from coach.retriever.index import SearchIndex

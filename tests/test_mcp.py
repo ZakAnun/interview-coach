@@ -63,3 +63,26 @@ def test_mcp_missing_state_raises():
         pass
     else:
         raise AssertionError("expected McpToolError")
+
+
+class RecordingModel(FakeModel):
+    def __init__(self):
+        super().__init__()
+        self.prompts: list[str] = []
+
+    async def stream(self, messages, model):
+        self.prompts.append("\n".join(m.content for m in messages))
+        yield "好评"
+
+
+def test_mcp_evaluate_uses_retrieved_evidence():
+    model = RecordingModel()
+    server = build_mcp_server(build_index(), model, Settings(coach_api_key="k", deepseek_api_key="ds"), "/tmp")
+    result = server.call_tool(
+        "evaluate",
+        {"answer_text": "哈希表", "question_id": "K001", "query": "哈希"},
+        state="evaluating",
+    )
+    assert result["summary"] == "好评"
+    assert model.prompts
+    assert "SECRET_ANSWER_K001" in model.prompts[0]

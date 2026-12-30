@@ -29,10 +29,17 @@ class FakeModel:
 
 
 class PromptEchoModel:
+    def __init__(self):
+        self.prompts: list[str] = []
+
     async def complete(self, messages, model):
-        return "\n".join(m.content for m in messages)
+        text = "\n".join(m.content for m in messages)
+        self.prompts.append(text)
+        return text
     async def stream(self, messages, model):
-        yield "\n".join(m.content for m in messages)
+        text = "\n".join(m.content for m in messages)
+        self.prompts.append(text)
+        yield text
     def last_usage(self):
         return Usage(0, 0, 0, "echo")
 
@@ -103,7 +110,7 @@ def test_answer_streams_sse_events():
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
     body = r.text
-    for event in ("event: start", "event: delta", "event: citation", "event: usage", "event: done"):
+    for event in ("event: start", "event: tool", "event: delta", "event: citation", "event: usage", "event: done"):
         assert event in body
     ids = [int(m) for m in re.findall(r"^id: (\d+)$", body, re.M)]
     assert ids == sorted(ids) and len(ids) == len(set(ids))
@@ -150,14 +157,17 @@ def test_fixed_question_id_is_used():
 
 
 def test_hint_uses_summary_not_answer():
-    app = create_app(Settings(coach_api_key="k", deepseek_api_key="ds"), chat_model=PromptEchoModel(), index=FakeIndex())
+    model = PromptEchoModel()
+    app = create_app(Settings(coach_api_key="k", deepseek_api_key="ds"), chat_model=model, index=FakeIndex())
     c = TestClient(app)
     session = c.post("/v1/sessions", json={}, headers=auth()).json()
     r = c.post(f"/v1/sessions/{session['session_id']}/hint", json={}, headers=auth())
     assert r.status_code == 200
     assert set(r.json()) == {"hint"}
-    assert "哈希表结构" in r.json()["hint"]       # prompt 确实包含 summary
-    assert "SECRET_ANSWER_K001" not in r.json()["hint"]  # prompt 不含 answer
+    assert any("哈希表结构" in prompt for prompt in model.prompts)
+    assert all("SECRET_ANSWER_K001" not in prompt for prompt in model.prompts)
+    assert "哈希表结构" not in r.json()["hint"]
+    assert "SECRET_ANSWER_K001" not in r.json()["hint"]
 
 
 def test_hint_requires_awaiting_answer():
@@ -178,20 +188,48 @@ def test_hint_failure_returns_502_and_restores_state():
     assert asyncio.run(store.get(session.id)).state == "awaiting_answer"
 
 
+def test_next_requires_current_question_answered():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    r = c.post(f"/v1/sessions/{session['session_id']}/next", json={}, headers=auth())
+    assert r.status_code == 409
+
+
 def test_next_returns_second_question_and_excludes_used():
     c = client()
     session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    answered = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert answered.status_code == 200
     r = c.post(f"/v1/sessions/{session['session_id']}/next", json={}, headers=auth())
     assert r.status_code == 200
     assert set(r.json()["question"]) == {"id", "type", "title"}
     assert r.json()["question"]["id"] == "K002"
+    state = c.get(f"/v1/sessions/{session['session_id']}", headers=auth()).json()
+    assert state["question"]["id"] == "K002"
+    assert state["last_result"] is None
+    replay = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert replay.status_code == 200
+    assert "SECRET_ANSWER_K001" not in replay.text
+    assert "event: done" in replay.text
 
 
 def test_next_when_no_more_questions():
     app = make_app()
     store = app.state.sessions
     session = asyncio.run(store.create("K001"))
-    asyncio.run(store.set(session.id, question_ids=["K001", "K002"]))
+    asyncio.run(store.set(
+        session.id,
+        question_ids=["K001", "K002"],
+        progress=[{"question_id": "K001", "summary": "ok", "citations": []}],
+    ))
     r = TestClient(app).post(f"/v1/sessions/{session.id}/next", json={}, headers=auth())
     assert r.status_code == 409
 
@@ -268,3 +306,161 @@ def test_get_session_returns_question():
     session = c.post("/v1/sessions", json={}, headers=auth()).json()
     state = c.get(f"/v1/sessions/{session['session_id']}", headers=auth()).json()
     assert set(state["question"]) == {"id", "type", "title"}
+
+
+class FlakyStreamModel(FakeModel):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    async def stream(self, messages, model):
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("llm down")
+        yield "评价：覆盖了要点 [1]。"
+
+
+def test_llm_failure_can_retry_same_answer():
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds"),
+        chat_model=FlakyStreamModel(),
+        index=FakeIndex(),
+    )
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+    c = TestClient(app)
+    first = c.post(
+        f"/v1/sessions/{session.id}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert first.status_code == 200
+    assert "event: error" in first.text
+    assert asyncio.run(store.get(session.id)).state == "saved_for_grading"
+    retry = c.post(
+        f"/v1/sessions/{session.id}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert retry.status_code == 200
+    assert "event: done" in retry.text
+    assert "SECRET_ANSWER_K001" in retry.text
+    updated = asyncio.run(store.get(session.id))
+    assert updated.state == "awaiting_answer"
+    assert updated.result is not None
+
+
+class SlowStreamModel(FakeModel):
+    async def stream(self, messages, model):
+        yield "评价："
+        await asyncio.sleep(0.2)
+        yield "覆盖了要点 [1]。"
+
+
+def test_cancel_during_eval_allows_resubmit():
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds"),
+        chat_model=SlowStreamModel(),
+        index=FakeIndex(),
+    )
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+
+    async def run():
+        import httpx
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            answer_task = asyncio.create_task(ac.post(
+                f"/v1/sessions/{session.id}/answers",
+                json={"text": "我的回答", "client_answer_id": "c1"},
+                headers=auth(),
+            ))
+            await asyncio.sleep(0.05)
+            cancel = await ac.post(f"/v1/sessions/{session.id}/cancel", json={}, headers=auth())
+            assert cancel.status_code == 202
+            first = await answer_task
+            assert first.status_code == 200
+            assert "event: error" in first.text
+            assert "cancelled" in first.text
+            state = (await ac.get(f"/v1/sessions/{session.id}", headers=auth())).json()
+            assert state["state"] == "awaiting_answer"
+            retry = await ac.post(
+                f"/v1/sessions/{session.id}/answers",
+                json={"text": "第二次回答", "client_answer_id": "c2"},
+                headers=auth(),
+            )
+            assert retry.status_code == 200
+            assert "event: done" in retry.text
+
+    asyncio.run(run())
+
+
+def test_client_disconnect_marks_saved_for_grading_and_allows_retry():
+    app = create_app(
+        Settings(coach_api_key="k", deepseek_api_key="ds"),
+        chat_model=SlowStreamModel(),
+        index=FakeIndex(),
+    )
+    store = app.state.sessions
+    session = asyncio.run(store.create("K001"))
+
+    async def run():
+        import httpx
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            async def read_partial():
+                async with ac.stream(
+                    "POST",
+                    f"/v1/sessions/{session.id}/answers",
+                    json={"text": "我的回答", "client_answer_id": "a1"},
+                    headers=auth(),
+                ) as resp:
+                    async for _ in resp.aiter_text():
+                        break
+
+            task = asyncio.create_task(read_partial())
+            await asyncio.sleep(0.05)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(0.05)
+            current = await store.get(session.id)
+            assert current.state == "saved_for_grading"
+            assert current.events
+            assert current.result is None
+            assert current.progress == []
+            retry = await ac.post(
+                f"/v1/sessions/{session.id}/answers",
+                json={"text": "我的回答", "client_answer_id": "a1"},
+                headers={**auth(), "Last-Event-ID": "1"},
+            )
+            assert retry.status_code == 200
+            assert "event: done" in retry.text
+            updated = await store.get(session.id)
+            assert updated.state == "awaiting_answer"
+            assert updated.result is not None
+            assert len(updated.progress) == 1
+
+    asyncio.run(run())
+
+
+def test_answers_resume_from_last_event_id():
+    c = client()
+    session = c.post("/v1/sessions", json={}, headers=auth()).json()
+    first = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers=auth(),
+    )
+    assert first.status_code == 200
+    resumed = c.post(
+        f"/v1/sessions/{session['session_id']}/answers",
+        json={"text": "我的回答", "client_answer_id": "a1"},
+        headers={**auth(), "Last-Event-ID": "2"},
+    )
+    assert resumed.status_code == 200
+    ids = [int(m) for m in re.findall(r"^id: (\d+)$", resumed.text, re.M)]
+    assert ids and min(ids) == 3
+    assert "event: done" in resumed.text

@@ -69,3 +69,17 @@ def test_command_endpoint_returns_reply():
     r = client(model).post("/v1/command", json={"utterance": "天气如何", "os": "android"}, headers=auth())
     assert r.status_code == 200
     assert r.json() == {"kind": "reply", "text": "今天天气不错"}
+
+
+class RaisingModel:
+    async def complete(self, messages, model):
+        raise RuntimeError("boom")
+    async def stream(self, messages, model):
+        yield ""
+    def last_usage(self):
+        return None
+
+
+def test_command_llm_failure_returns_503():
+    r = client(RaisingModel()).post("/v1/command", json={"utterance": "打开日历", "os": "android"}, headers=auth())
+    assert r.status_code == 503

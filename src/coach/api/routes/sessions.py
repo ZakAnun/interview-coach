@@ -1,13 +1,19 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import asyncio
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from coach.agent.feedback import build_feedback_messages, chunk_to_citation, public_question
+from coach.agent.feedback import citation_to_chunk, public_question, sanitize_hint
 from coach.api.auth import require_auth
 from coach.api.sse import sse_event
 from coach.gateway.base import Message
+from coach.tools.answer_read import answer_read
+from coach.tools.evaluate import evaluate_stream
+from coach.tools.progress_record import progress_record
+from coach.tools.question_query import question_query
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -21,13 +27,23 @@ class AnswerRequest(BaseModel):
     client_answer_id: str
 
 
+def _replay_events(session, last_event_id: int | None) -> StreamingResponse:
+    async def generate():
+        for item in session.events:
+            if last_event_id is not None and item["id"] <= last_event_id:
+                continue
+            yield sse_event(item["id"], item["event"], item["data"])
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
 @router.post("/v1/sessions/{session_id}/hint")
 async def hint(session_id: str, request: Request) -> dict:
     store = request.app.state.sessions
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if session.state != "awaiting_answer":
+    if session.state != "awaiting_answer" or session.answered_current():
         raise HTTPException(status_code=409, detail="hint not available in current state")
     index = request.app.state.index
     settings = request.app.state.settings
@@ -43,7 +59,7 @@ async def hint(session_id: str, request: Request) -> dict:
         await store.set(session_id, state="awaiting_answer")
         raise HTTPException(status_code=502, detail=f"hint generation failed: {exc}") from exc
     await store.set(session_id, state="awaiting_answer")
-    return {"hint": text}
+    return {"hint": sanitize_hint(text, card.summary, card.answer)}
 
 
 @router.post("/v1/sessions", status_code=201)
@@ -60,94 +76,152 @@ async def create_session(body: CreateSessionRequest, request: Request) -> dict:
 
 
 @router.post("/v1/sessions/{session_id}/answers")
-async def submit_answer(session_id: str, body: AnswerRequest, request: Request):
+async def submit_answer(
+    session_id: str,
+    body: AnswerRequest,
+    request: Request,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+):
     store = request.app.state.sessions
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if session.state == "awaiting_answer" and session.last_answer_id == body.client_answer_id and session.result:
-        return _replay(session)
+
+    resume_from = None
+    if last_event_id:
+        try:
+            resume_from = int(last_event_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="invalid Last-Event-ID") from exc
+
+    completed = bool(session.events) and session.events[-1]["event"] == "done"
+    if session.last_answer_id == body.client_answer_id and completed:
+        return _replay_events(session, resume_from)
     if session.state == "evaluating":
         raise HTTPException(status_code=409, detail="answer is being evaluated")
+    retryable = session.state in ("awaiting_answer", "saved_for_grading")
+    if not retryable or (session.state == "awaiting_answer" and session.answered_current()):
+        raise HTTPException(status_code=409, detail="answer not available in current state")
 
     my_generation = session.generation + 1
-    await store.set(session_id, state="evaluating", last_answer_id=body.client_answer_id, cancel_requested=False, generation=my_generation)
+    await store.set(
+        session_id,
+        state="evaluating",
+        last_answer_id=body.client_answer_id,
+        cancel_requested=False,
+        generation=my_generation,
+        events=[],
+        result=None,
+        usage=None,
+    )
     index = request.app.state.index
     model = request.app.state.chat_model
     settings = request.app.state.settings
 
     async def generate():
         seq = 0
+        recorded: list[dict] = []
 
         def emit(event: str, data: dict) -> str:
             nonlocal seq
             seq += 1
+            recorded.append({"id": seq, "event": event, "data": data})
             return sse_event(seq, event, data)
 
         try:
-            evidence = index.retrieve(session.question_id, body.text)
-            yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
-            parts: list[str] = []
-            async for delta in model.stream(build_feedback_messages(evidence, body.text), settings.chat_model):
-                if session.cancel_requested and session.generation == my_generation:
-                    yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": False, "saved_for_grading": False})
-                    await store.set(session_id, state="cancelled")
+            try:
+                yield emit("start", {"session_id": session_id, "question_id": session.question_id, "stream_id": body.client_answer_id})
+                yield emit("tool", {"name": "answer_read", "status": "started"})
+                retrieved = await answer_read(index, "evaluating", session.question_id, body.text)
+                evidence = [citation_to_chunk(chunk, order) for order, chunk in enumerate(retrieved["chunks"])]
+                citations = retrieved["chunks"]
+                yield emit("tool", {"name": "answer_read", "status": "finished"})
+                yield emit("tool", {"name": "evaluate", "status": "started"})
+                parts: list[str] = []
+                async for delta in evaluate_stream(model, settings, "evaluating", evidence, body.text):
+                    current = await store.get(session_id)
+                    if current is not None and current.cancel_requested and current.generation == my_generation:
+                        yield emit("tool", {"name": "evaluate", "status": "failed"})
+                        yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": True, "saved_for_grading": False})
+                        await store.set(
+                            session_id,
+                            state="awaiting_answer",
+                            events=recorded,
+                            cancel_requested=False,
+                            last_answer_id=None,
+                        )
+                        return
+                    if current is not None and current.generation != my_generation:
+                        return
+                    parts.append(delta)
+                    yield emit("delta", {"text": delta})
+                current = await store.get(session_id)
+                if current is not None and current.generation != my_generation:
                     return
-                if session.generation != my_generation:
+                if current is not None and current.cancel_requested and current.generation == my_generation:
+                    yield emit("tool", {"name": "evaluate", "status": "failed"})
+                    yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": True, "saved_for_grading": False})
+                    await store.set(
+                        session_id,
+                        state="awaiting_answer",
+                        events=recorded,
+                        cancel_requested=False,
+                        last_answer_id=None,
+                    )
                     return
-                parts.append(delta)
-                yield emit("delta", {"text": delta})
-            if session.generation != my_generation:
-                return
-            if session.cancel_requested and session.generation == my_generation:
-                yield emit("error", {"code": "cancelled", "message": "cancelled", "retryable": False, "saved_for_grading": False})
-                await store.set(session_id, state="cancelled")
-                return
-            citations = [chunk_to_citation(c) for c in evidence]
-            for citation in citations:
-                yield emit("citation", citation)
-            usage = model.last_usage()
-            usage_data = None
-            if usage:
-                usage_data = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens, "latency_ms": usage.latency_ms, "provider": usage.provider}
-                yield emit("usage", usage_data)
-            summary = "".join(parts)
-            result = {"summary": summary, "citations": citations}
-            await store.set(session_id, state="recording")
-            from coach.tools.progress_record import progress_record
-            await progress_record(
-                "recording", settings.records_path,
-                session_id=session_id,
-                question_id=session.question_id,
-                client_answer_id=body.client_answer_id,
-                evidence=citations,
-                usage=usage_data,
-            )
-            session.progress.append({"question_id": session.question_id, "summary": summary, "citations": citations})
-            await store.set(session_id, state="awaiting_answer", result=result, usage=usage_data)
-            yield emit("done", result)
-        except Exception as exc:  # noqa: BLE001
-            await store.set(session_id, state="saved_for_grading")
-            yield emit("error", {"code": "llm_unavailable", "message": str(exc), "retryable": True, "saved_for_grading": True})
+                yield emit("tool", {"name": "evaluate", "status": "finished"})
+                for citation in citations:
+                    yield emit("citation", citation)
+                usage = model.last_usage()
+                usage_data = None
+                if usage:
+                    usage_data = {
+                        "prompt_tokens": usage.prompt_tokens,
+                        "completion_tokens": usage.completion_tokens,
+                        "latency_ms": usage.latency_ms,
+                        "provider": usage.provider,
+                    }
+                    yield emit("usage", usage_data)
+                summary = "".join(parts)
+                result = {"summary": summary, "citations": citations}
+                await store.set(session_id, state="recording")
+                yield emit("tool", {"name": "progress_record", "status": "started"})
+                await progress_record(
+                    "recording", settings.records_path,
+                    session_id=session_id,
+                    question_id=session.question_id,
+                    client_answer_id=body.client_answer_id,
+                    evidence=citations,
+                    usage=usage_data,
+                )
+                yield emit("tool", {"name": "progress_record", "status": "finished"})
+                latest = await store.get(session_id)
+                progress = list(latest.progress) if latest is not None else []
+                progress.append({"question_id": session.question_id, "summary": summary, "citations": citations})
+                yield emit("done", result)
+                await store.set(
+                    session_id,
+                    state="awaiting_answer",
+                    result=result,
+                    usage=usage_data,
+                    progress=progress,
+                    events=recorded,
+                )
+            except Exception as exc:  # noqa: BLE001
+                yield emit("error", {"code": "llm_unavailable", "message": str(exc), "retryable": True, "saved_for_grading": True})
+                await store.set(session_id, state="saved_for_grading", events=recorded)
+        finally:
+            async def persist_incomplete() -> None:
+                current = await store.get(session_id)
+                if (
+                    current is not None
+                    and current.generation == my_generation
+                    and current.state in ("evaluating", "recording")
+                    and current.result is None
+                ):
+                    await store.set(session_id, state="saved_for_grading", events=list(recorded))
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
-
-
-def _replay(session) -> StreamingResponse:
-    async def generate():
-        seq = 0
-
-        def emit(event: str, data: dict) -> str:
-            nonlocal seq
-            seq += 1
-            return sse_event(seq, event, data)
-
-        yield emit("start", {"session_id": session.id, "question_id": session.question_id, "stream_id": session.last_answer_id})
-        for citation in session.result["citations"]:
-            yield emit("citation", citation)
-        if session.usage:
-            yield emit("usage", session.usage)
-        yield emit("done", session.result)
+            await asyncio.shield(persist_incomplete())
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -158,13 +232,24 @@ async def next_question(session_id: str, request: Request) -> dict:
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if session.state != "awaiting_answer":
+    if session.state != "awaiting_answer" or not session.answered_current():
         raise HTTPException(status_code=409, detail="next not available in current state")
     index = request.app.state.index
-    card = index.pick_next_question(set(session.question_ids))
-    if card is None:
+    queried = await question_query(index, "awaiting_answer", exclude_ids=session.question_ids)
+    if not queried.get("available"):
         raise HTTPException(status_code=409, detail="no more questions")
-    await store.set(session_id, question_id=card.id, question_ids=session.question_ids + [card.id], state="awaiting_answer")
+    card = index.pick_question(queried["question"]["id"])
+    await store.set(
+        session_id,
+        question_id=card.id,
+        question_ids=session.question_ids + [card.id],
+        state="awaiting_answer",
+        last_answer_id=None,
+        result=None,
+        usage=None,
+        events=[],
+        cancel_requested=False,
+    )
     return {"question": public_question(card)}
 
 
