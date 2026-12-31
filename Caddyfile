@@ -1,3 +1,0 @@
-{$COACH_DOMAIN} {
-    reverse_proxy coach:8000
-}

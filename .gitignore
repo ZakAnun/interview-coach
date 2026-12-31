@@ -5,5 +5,8 @@ __pycache__/
 /records/
 *.snapshot.json
 .env
+.env.example
+docker-compose.yml
+Caddyfile
 *.egg-info/
 build/
